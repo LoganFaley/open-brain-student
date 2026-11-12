@@ -242,6 +242,10 @@
               <a id="ytOpen" class="btn ghost" target="_blank" rel="noopener">Get Transcript ↗</a>
             </div>
           </div>
+          <div class="row">
+            <button class="btn" id="ytAuto" type="button">✨ Capture automatically</button>
+          </div>
+          <p class="muted small">Your server fetches the transcript for you. If that ever fails, you can still paste it by hand:</p>
           <ol class="steps">
             <li>Click <strong>Get Transcript</strong>. The video opens in a new tab.</li>
             <li>Under the video, click <strong>…more</strong> in the description, scroll down, and click <strong>Show transcript</strong>.</li>
@@ -287,15 +291,15 @@
     <!-- URL -->
     <section class="panel hidden" id="panel-url">
       <div class="card">
-        <p class="muted small" style="margin-top:0">Browsers don't let one website read another, so for now open the article, copy its text, and paste it here. You'll automate this in Level 3.</p>
+        <p class="muted small" style="margin-top:0">Paste a link and press Save. Your server fetches the article for you. If a site blocks it, paste the article text below and Save will use that instead.</p>
         <label>Link
           <input id="webUrl" type="url" placeholder="https://..." autocomplete="off">
         </label>
         <label>Title (optional)
           <input id="webTitle" type="text">
         </label>
-        <label>Article text
-          <textarea id="webText" rows="8" placeholder="Paste the article text here"></textarea>
+        <label>Article text (optional)
+          <textarea id="webText" rows="8" placeholder="Leave empty to fetch the article automatically"></textarea>
         </label>
         <div class="row tight">
           <button class="btn" id="webSave" type="button">Save to Brain</button>
@@ -433,6 +437,22 @@ async function saveThought(content, metadata, source) {
       console.warn('Thought saved, but its full source text was not:', err);
     }
   }
+  return data;
+}
+
+// Calls one of your Edge Functions (capture-youtube / capture-url).
+// supabase-js attaches your login automatically, so the function knows it's you.
+async function callCapture(fnName, url) {
+  const { data, error } = await sb.functions.invoke(fnName, { body: { url: url } });
+  if (error) {
+    let msg = error.message;
+    try {
+      const body = await error.context.json();
+      if (body && body.error) msg = body.error;
+    } catch (e) { /* keep the generic message */ }
+    throw new Error(msg);
+  }
+  if (!data || !data.ok) throw new Error((data && data.error) || 'Capture failed');
   return data;
 }
 
@@ -791,6 +811,35 @@ async function saveYouTube() {
   }
 }
 
+async function autoYouTube() {
+  if (!ytVideoId) { toast('Load a video first', true); return; }
+  const btn = $('ytAuto');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Capturing… (can take up to a minute)';
+  setMsg('ytMsg', '');
+  try {
+    const result = await callCapture('capture-youtube', 'https://www.youtube.com/watch?v=' + ytVideoId);
+    if (result.has_transcript) {
+      setMsg('ytMsg', 'Saved the transcript of "' + result.title + '" to your brain.', 'ok');
+    } else {
+      setMsg('ytMsg', 'Saved "' + result.title + '", but only its description. No transcript was available for this video.', 'ok');
+    }
+    toast('Saved to your brain');
+    ytVideoId = null;
+    $('ytUrl').value = '';
+    $('ytTitle').value = '';
+    $('ytTranscript').value = '';
+    $('ytPreview').classList.add('hidden');
+  } catch (err) {
+    console.error(err);
+    setMsg('ytMsg', 'Automatic capture failed: ' + (err.message || err) + ' You can still paste the transcript by hand below.', 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
 /* =========================================================
    PDF
    ========================================================= */
@@ -873,7 +922,12 @@ async function saveWeb() {
     return;
   }
   const text = decodeEntities($('webText').value).trim();
-  if (!text) { toast('Paste the article text first', true); return; }
+  if (!text) {
+    // No text pasted: let the capture-url function fetch the page for us.
+    const ok = await runSave($('webSave'), () => callCapture('capture-url', url.href));
+    if (ok) { $('webUrl').value = ''; $('webTitle').value = ''; }
+    return;
+  }
   const title = decodeEntities($('webTitle').value.trim());
   const content = '🔗 ' + (title || url.hostname) + '\n' + url.href + '\n\n' + text;
 
@@ -919,6 +973,7 @@ function wireUp() {
     if (t.trim()) $('ytTranscript').value = cleanTranscript(t);
   });
   $('ytSave').addEventListener('click', saveYouTube);
+  $('ytAuto').addEventListener('click', autoYouTube);
 
   // PDF
   const dz = $('dropZone');
