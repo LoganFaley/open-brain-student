@@ -415,7 +415,7 @@ async function saveThought(content, metadata, source) {
   if (!currentUser) throw new Error('You are signed out. Sign in again and retry.');
   const { data, error } = await sb
     .from('thoughts')
-    .insert({ content: content, user_id: currentUser.id, metadata: metadata || {} })
+    .upsert({ content: content, user_id: currentUser.id, metadata: metadata || {} }, { onConflict: 'dedup_key,user_id' })
     .select('id')
     .single();
   if (error) throw error;
