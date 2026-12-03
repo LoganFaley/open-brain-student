@@ -142,9 +142,9 @@ Deno.serve(async (req) => {
     const title = `🧠 Weekly digest: ${shortDate(weekAgo)} to ${shortDate(now)} (${thoughts.length} thoughts)`;
     const content = `${title}\n\n${String(text).trim()}`;
 
-    const saveRes = await fetch(`${SUPABASE_URL}/rest/v1/thoughts`, {
+    const saveRes = await fetch(`${SUPABASE_URL}/rest/v1/thoughts?on_conflict=dedup_key,user_id`, {
       method: "POST",
-      headers: { ...DB_HEADERS, "Prefer": "return=minimal" },
+      headers: { ...DB_HEADERS, "Prefer": "return=minimal,resolution=merge-duplicates" },
       body: JSON.stringify({
         content,
         category: "digest",

@@ -117,11 +117,11 @@ Deno.serve(async (req) => {
     // 1) The thought itself: title plus the opening of the article.
     const { data: thought, error: insertError } = await admin
       .from("thoughts")
-      .insert({
+      .upsert({
         user_id: user.id,
         content: `🔗 ${title}\n\n${text.slice(0, 4000)}`,
         metadata: { source: "url", title, url: target.toString() },
-      })
+      }, { onConflict: "dedup_key,user_id" })
       .select("id")
       .single();
     if (insertError) throw insertError;

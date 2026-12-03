@@ -2,6 +2,9 @@
 // A Supabase Database Webhook calls this every time a new row is inserted
 // into the thoughts table. It asks the LLM gateway (call-llm) for tags, a
 // category, and a one-sentence summary, then writes them onto that row.
+// It also asks generate-embedding for the thought's embedding (its meaning
+// as 1,536 numbers) and saves that on the row too, then links the thought
+// to its closest neighbors in meaning (the thought graph).
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -106,6 +109,116 @@ async function enrich(record: Record<string, unknown>): Promise<void> {
   }
 }
 
+// Gets the thought's embedding and saves it on the row. Runs for every new
+// thought, even short ones and digests, so search can find all of them.
+// If anything fails, the thought simply has no embedding yet; the backfill
+// function can fill it in later. It never crashes.
+async function embedThought(record: Record<string, unknown>): Promise<void> {
+  try {
+    const id = record.id as string;
+    const content = String(record.content ?? "").trim();
+    if (!content) return;
+
+    // The Authorization header is not optional: one function calling another
+    // must prove who it is, or the call is turned away with a 401.
+    const embRes = await fetch(`${SUPABASE_URL}/functions/v1/generate-embedding`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${SERVICE_KEY}`,
+      },
+      body: JSON.stringify({ text: content }),
+    });
+    const { embedding, error } = await embRes.json();
+    if (!embedding) {
+      console.error("No embedding for thought", id, "-", error ?? embRes.status);
+      return;
+    }
+
+    const updateRes = await fetch(`${SUPABASE_URL}/rest/v1/thoughts?id=eq.${id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "apikey": SERVICE_KEY,
+        "Authorization": `Bearer ${SERVICE_KEY}`,
+        "Prefer": "return=minimal",
+      },
+      body: JSON.stringify({ embedding }),
+    });
+    if (!updateRes.ok) {
+      console.error("Saving the embedding failed:", updateRes.status, await updateRes.text());
+      return;
+    }
+    console.log("Embedded thought", id);
+
+    // Only link once the embedding is safely saved.
+    await linkThought(record, embedding);
+  } catch (err) {
+    console.error("embedThought failed:", err);
+  }
+}
+
+// Auto-link: finds this thought's nearest neighbors (above 50% similarity,
+// at most 5) among the SAME user's thoughts, and saves a link to each one.
+// Each link is saved on its own, so one link that already exists (in either
+// direction) can never stop the others from saving. It never crashes.
+async function linkThought(record: Record<string, unknown>, embedding: number[]): Promise<void> {
+  try {
+    const id = record.id as string;
+    const userId = record.user_id as string | null;
+    if (!userId) {
+      console.log("Thought", id, "has no user_id, so it is not linked");
+      return;
+    }
+
+    const dbHeaders = {
+      "Content-Type": "application/json",
+      "apikey": SERVICE_KEY,
+      "Authorization": `Bearer ${SERVICE_KEY}`,
+    };
+
+    const nRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/find_links_for_thought`, {
+      method: "POST",
+      headers: dbHeaders,
+      body: JSON.stringify({
+        source_id: id,
+        source_embedding: embedding,
+        p_user_id: userId,
+        match_threshold: 0.5,
+        match_count: 5,
+      }),
+    });
+    if (!nRes.ok) {
+      console.error("find_links_for_thought failed:", nRes.status, await nRes.text());
+      return;
+    }
+    const neighbors: { target_id: string; similarity: number }[] = await nRes.json();
+
+    let saved = 0;
+    for (const n of neighbors) {
+      const linkRes = await fetch(`${SUPABASE_URL}/rest/v1/thought_links`, {
+        method: "POST",
+        headers: { ...dbHeaders, "Prefer": "return=minimal" },
+        body: JSON.stringify({
+          source_thought_id: id,
+          target_thought_id: n.target_id,
+          user_id: userId,
+          similarity_score: n.similarity,
+          link_type: "semantic",
+        }),
+      });
+      if (linkRes.ok) saved++;
+      else if (linkRes.status !== 409) {
+        // 409 just means this link already exists, which is fine.
+        console.error("Saving a link failed:", linkRes.status, await linkRes.text());
+      }
+    }
+    console.log("Linked thought", id, "to", saved, "neighbors");
+  } catch (err) {
+    console.error("linkThought failed:", err);
+  }
+}
+
 Deno.serve(async (req) => {
   // A webhook function always answers 200, whatever happens inside.
   try {
@@ -114,12 +227,17 @@ Deno.serve(async (req) => {
 
     if (!record?.id) return ok("no record in payload");
     if (payload.type && payload.type !== "INSERT") return ok("not an insert");
-    if (record.category) return ok("already has a category (for example, a digest)");
-    if (String(record.content ?? "").trim().length < 20) return ok("too short to enrich");
+
+    // Tags/category/summary only for thoughts that need them; every thought gets an embedding.
+    const needsEnrichment =
+      !record.category && String(record.content ?? "").trim().length >= 20;
 
     // Answer the webhook right away and finish the work in the background,
     // so a slow AI reply can never make the webhook time out.
-    const work = enrich(record);
+    const work = Promise.all([
+      needsEnrichment ? enrich(record) : Promise.resolve(),
+      embedThought(record),
+    ]);
     // deno-lint-ignore no-explicit-any
     const runtime = (globalThis as any).EdgeRuntime;
     if (runtime?.waitUntil) {
@@ -127,7 +245,7 @@ Deno.serve(async (req) => {
     } else {
       await work;
     }
-    return ok("enriching");
+    return ok(needsEnrichment ? "enriching and embedding" : "embedding");
   } catch (err) {
     console.error("enrich-thought could not read the request:", err);
     return ok("error logged");

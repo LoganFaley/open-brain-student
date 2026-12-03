@@ -108,10 +108,10 @@ Deno.serve(async (req) => {
     }
 
     // Anything else: save it as a new thought.
-    const { error } = await supabase.from("thoughts").insert({
+    const { error } = await supabase.from("thoughts").upsert({
       user_id: OWNER_USER_ID,
       content: msg,
-    });
+    }, { onConflict: "dedup_key,user_id" });
     if (error) throw error;
     await reply(chatId, "Saved to your brain");
   } catch (err) {

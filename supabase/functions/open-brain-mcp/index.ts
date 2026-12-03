@@ -26,11 +26,11 @@ const TOOLS = [
   {
     name: "search_thoughts",
     description:
-      "Search the user's Open Brain for thoughts containing a word or phrase. Returns the top 10 matches.",
+      "Search the user's Open Brain by meaning, not just exact words. Returns the 10 closest thoughts, each with a similarity score from 0 to 1 (higher = closer in meaning), plus the thoughts each result is linked to in the user's thought graph (under 'linked').",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Word or phrase to search for" },
+        query: { type: "string", description: "What to look for, in any words" },
       },
       required: ["query"],
     },
@@ -76,6 +76,80 @@ function toolResult(data: unknown, isError = false) {
   return { content: [{ type: "text", text }], isError };
 }
 
+// ---------- Embeddings ----------
+// Turns the search text into an embedding (its meaning as 1,536 numbers)
+// by calling your generate-embedding function. Returns null if that fails.
+async function embed(text: string): Promise<number[] | null> {
+  try {
+    const res = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/generate-embedding`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
+      },
+      body: JSON.stringify({ text }),
+    });
+    const { embedding } = await res.json();
+    return Array.isArray(embedding) ? embedding : null;
+  } catch (err) {
+    console.error("embed failed:", err);
+    return null;
+  }
+}
+
+// ---------- Thought graph ----------
+// For a list of thought ids, finds every thought linked to each one (in
+// either direction) and returns them grouped by id, strongest link first.
+// If anything fails, it returns no links, so search itself still works.
+async function linkedThoughts(ids: string[]) {
+  // deno-lint-ignore no-explicit-any
+  const byId: Record<string, any[]> = {};
+  if (ids.length === 0) return byId;
+  try {
+    const list = ids.join(",");
+    const { data: links, error } = await supabase
+      .from("thought_links")
+      .select("source_thought_id, target_thought_id, similarity_score")
+      .or(`source_thought_id.in.(${list}),target_thought_id.in.(${list})`);
+    if (error || !links) return byId;
+
+    const otherIds = new Set<string>();
+    for (const l of links) {
+      otherIds.add(l.source_thought_id);
+      otherIds.add(l.target_thought_id);
+    }
+    const { data: others } = await supabase
+      .from("thoughts")
+      .select("id, content, created_at")
+      .in("id", [...otherIds]);
+    const thoughtById = new Map((others ?? []).map((t) => [t.id, t]));
+
+    for (const l of links) {
+      for (const [from, to] of [
+        [l.source_thought_id, l.target_thought_id],
+        [l.target_thought_id, l.source_thought_id],
+      ]) {
+        if (!ids.includes(from)) continue;
+        const t = thoughtById.get(to);
+        if (!t) continue;
+        const preview = t.content.length > 300 ? t.content.slice(0, 300) + "…" : t.content;
+        (byId[from] ??= []).push({
+          id: t.id,
+          content: preview,
+          created_at: t.created_at,
+          link_strength: Math.round(l.similarity_score * 100) / 100,
+        });
+      }
+    }
+    for (const k of Object.keys(byId)) {
+      byId[k].sort((a, b) => b.link_strength - a.link_strength);
+    }
+  } catch (err) {
+    console.error("linkedThoughts failed:", err);
+  }
+  return byId;
+}
+
 // ---------- The tools themselves ----------
 // Each one talks to the thoughts table and returns what it found.
 async function callTool(name: string, args: Record<string, unknown>) {
@@ -83,6 +157,29 @@ async function callTool(name: string, args: Record<string, unknown>) {
     const query = String(args.query ?? "").trim();
     if (!query) return toolResult("Please provide a search query.", true);
 
+    // 1) Semantic search: compare meanings using the search_thoughts database function.
+    const queryEmbedding = await embed(query);
+    if (queryEmbedding) {
+      const { data, error } = await supabase.rpc("search_thoughts", {
+        query_embedding: queryEmbedding,
+        match_threshold: 0.3,
+        match_count: 10,
+      });
+      if (!error) {
+        // deno-lint-ignore no-explicit-any
+        const found = (data ?? []) as any[];
+        const links = await linkedThoughts(found.map((r) => r.id));
+        const rows = found.map((r) => ({
+          ...r,
+          similarity: Math.round(r.similarity * 100) / 100,
+          linked: links[r.id] ?? [],
+        }));
+        return toolResult({ search: "semantic", results: rows });
+      }
+      console.error("search_thoughts RPC failed, falling back to keyword search:", error.message);
+    }
+
+    // 2) Fallback: plain keyword search, so search still works if embeddings are down.
     const { data, error } = await supabase
       .from("thoughts")
       .select("id, content, created_at")
@@ -91,7 +188,7 @@ async function callTool(name: string, args: Record<string, unknown>) {
       .limit(10);
 
     if (error) return toolResult(`Database error: ${error.message}`, true);
-    return toolResult(data);
+    return toolResult({ search: "keyword (semantic search was unavailable)", results: data });
   }
 
   if (name === "list_recent") {
@@ -115,7 +212,7 @@ async function callTool(name: string, args: Record<string, unknown>) {
 
     const { data, error } = await supabase
       .from("thoughts")
-      .insert({ content })
+      .upsert({ content }, { onConflict: "dedup_key,user_id" })
       .select("id, content, created_at")
       .single();
 
