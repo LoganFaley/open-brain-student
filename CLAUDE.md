@@ -1,0 +1,101 @@
+# Open Brain (open-brain-student)
+
+Logan's personal "second brain": captures thoughts (typed, voice, YouTube transcripts,
+web articles, PDFs), enriches them with AI, and searches them by meaning and keyword.
+Built by hand through an 8-level course; Logan is still learning, so **explain changes
+in plain language** and avoid unexplained jargon.
+
+## Stack
+
+- **Supabase** project "AI Brain" — ref `dnuyaymlxgydcbfohzrg`. Postgres + pgvector,
+  Edge Functions (Deno/TypeScript), Auth, row-level security (RLS).
+- **Vercel** hosts the web app (PWA, installed on Logan's phone). It deploys automatically
+  on `git push` to `master`.
+- **OpenRouter** for AI: embeddings (`openai/text-embedding-3-small`, 1536 dims) and the LLM
+  gateway. Keep the project provider-agnostic: AI calls go through `generate-embedding`
+  and `call-llm`, never straight from other code.
+- **Windows** machine, PowerShell in VS Code. Files use CRLF line endings — keep them.
+
+## Layout
+
+- `index.html` — the whole web app (single file). Talks to Supabase with the **anon key**
+  from `config.js`, signed in as the user, so RLS protects it. Anything needing a secret
+  goes through an Edge Function via `sb.functions.invoke(...)`.
+- `sw.js` — network-first service worker (new deploys show up after reopening the app).
+- `supabase/functions/` — Edge Functions:
+  - `generate-embedding` — text → 1536-number embedding. Only accepts the service role key.
+  - `call-llm` — LLM gateway used by other functions.
+  - `enrich-thought` — called by a Database Webhook on every insert into `thoughts`:
+    tags/category/summary, embedding, auto-links (`thought_links`), and chunks (long thoughts).
+  - `open-brain-mcp` — MCP server for Claude Desktop (search_thoughts, list_recent,
+    add_thought). Deployed with `--no-verify-jwt`; protected by the `MCP_ACCESS_KEY` secret.
+    Uses the service role key and scopes everything to `OWNER_USER_ID`.
+  - `search-brain` — the app's Search tab. Verifies the caller from their login token,
+    then runs `search_thoughts` for that user only.
+  - `capture-youtube`, `capture-url` — capture long content; save `metadata.video_id` / `metadata.url`.
+  - `telegram-bot` — capture from Telegram; stamps `OWNER_USER_ID` on saved thoughts.
+  - `weekly-digest` — scheduled weekly summary saved as a thought.
+  - `backfill-embeddings`, `backfill-links`, `backfill-chunks` — one-time catch-up jobs,
+    run in a PowerShell loop; only callable with the service role key.
+  - `_shared/chunking.ts`, `_shared/thought-chunks.ts` — splitting long text into ~1,200-char
+    overlapping chunks (only content over 2,000 chars) and saving them with embeddings.
+
+## Database (main pieces)
+
+- `thoughts` — `id, user_id, content, metadata (jsonb), embedding vector(1536), content_tsv,
+  tags, category, summary, enriched_at, dedup_key, created_at`. Unique on `(dedup_key, user_id)`.
+- `thought_sources` — full original text of captures (kept for future summarizing).
+- `thought_links` — auto-links between similar thoughts.
+- `thought_chunks` — pieces of long thoughts with their own embeddings. RLS on with **no
+  policies** on purpose: only server functions (service role) touch it.
+- View `thoughts_needing_chunks` — `security_invoker = true`, not granted to anon/authenticated.
+- RPC `search_thoughts(query_text, p_user_id, query_embedding, match_threshold, match_count,
+  max_per_document)` — hybrid search (vector + full-text, fused with RRF k=60, chunks
+  included, max 2 results per source document). Execute revoked from anon/authenticated.
+- RPC `find_links_for_thought(...)` — nearest neighbors for auto-linking.
+
+## Secrets (names only — never write values into code or this file)
+
+Edge Function secrets in Supabase: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (automatic),
+`OPENROUTER_API_KEY`, `OWNER_USER_ID`, `MCP_ACCESS_KEY`, plus the Telegram bot's token.
+
+## Rules (learned the hard way — follow them)
+
+1. **No secrets in the browser.** Nothing in `index.html`/`config.js` beyond the anon key.
+2. **Service role code must filter by user itself.** The service role key skips RLS, so every
+   query from such a function needs an explicit `user_id` filter (or `p_user_id` for RPCs).
+   Server code that saves thoughts must set `user_id`.
+3. **Never trust a user id from a request body.** Get it from the verified login token.
+4. **Functions that spend money (AI calls) must check who is calling** — service role only,
+   or a verified user. `verify_jwt` alone is not enough: the public anon key passes it.
+5. **Changing a SQL function's inputs:** `create or replace` makes a second overload
+   ("function is not unique"). Drop the old one by its exact signature first, then create.
+6. **New views in `public`** default to the owner's rights and are readable with the anon
+   key: set `security_invoker = true` and revoke from anon/authenticated unless the app needs them.
+7. **New tables:** enable RLS. Add policies only for what the app needs.
+8. **Long content:** don't return whole transcripts to an AI or the UI — preview + matched chunk.
+9. **Test before calling it done:** after editing an Edge Function, check it actually boots
+   (a duplicate variable name once broke the MCP server). Deploy, then try it.
+10. **Never put the service role key in a command line.** In PowerShell use
+    `$key = Read-Host "Paste your service role key"` and reference `$key`.
+
+## Commands
+
+```powershell
+# Deploy one function (add --no-verify-jwt ONLY for open-brain-mcp)
+npx supabase functions deploy FUNCTION_NAME --project-ref dnuyaymlxgydcbfohzrg
+
+# Save and publish (Vercel redeploys the app from master)
+git add .
+git commit -m "Describe the change"
+git push
+```
+
+SQL changes are run by Logan in the Supabase dashboard SQL Editor — give him the exact SQL,
+explain what it does, and make it safe to run twice where possible.
+
+## Working style
+
+- Plan first in plain words and wait for a go-ahead, then build one small piece at a time,
+  testing each before moving on.
+- Ask before anything that deletes data or can't be undone.
