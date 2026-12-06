@@ -20,13 +20,19 @@ const supabase = createClient(
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
 );
 
+// ---------- Whose brain is this? ----------
+// This server uses the service role key, which skips row-level security. So it
+// must say for itself whose thoughts to read and write. OWNER_USER_ID is the same
+// secret your Telegram bot uses (Level 3): your own user id.
+const OWNER_USER_ID = Deno.env.get("OWNER_USER_ID") ?? "";
+
 // ---------- Tool list ----------
 // This is the menu the AI sees: what each tool is called and what it needs.
 const TOOLS = [
   {
     name: "search_thoughts",
     description:
-      "Search the user's Open Brain by meaning, not just exact words. Returns the 10 closest thoughts, each with a similarity score from 0 to 1 (higher = closer in meaning), plus the thoughts each result is linked to in the user's thought graph (under 'linked').",
+      "Search the user's Open Brain by meaning AND exact keywords together (hybrid search). Long captures are searched paragraph by paragraph: when a result has 'matched_chunk', that passage is the part of a longer capture that actually matched. Returns up to 10 results, each with a similarity score from 0 to 1, plus the thoughts each result is linked to in the user's thought graph (under 'linked').",
     inputSchema: {
       type: "object",
       properties: {
@@ -150,45 +156,76 @@ async function linkedThoughts(ids: string[]) {
   return byId;
 }
 
+// Long captures (whole transcripts) are trimmed to a preview in results, so one
+// video cannot flood the AI with 50,000 characters. The matched chunk shows the
+// part that actually answered the search.
+const PREVIEW_CHARS = 500;
+function preview(text: string): string {
+  return text.length > PREVIEW_CHARS ? text.slice(0, PREVIEW_CHARS) + "…" : text;
+}
+
 // ---------- The tools themselves ----------
 // Each one talks to the thoughts table and returns what it found.
 async function callTool(name: string, args: Record<string, unknown>) {
+  // Refuse to run at all without knowing whose brain this is.
+  if (!OWNER_USER_ID) {
+    return toolResult("Server setup problem: the OWNER_USER_ID secret is not set.", true);
+  }
+
   if (name === "search_thoughts") {
     const query = String(args.query ?? "").trim();
     if (!query) return toolResult("Please provide a search query.", true);
 
-    // 1) Semantic search: compare meanings using the search_thoughts database function.
+    // 1) Hybrid search: meaning + exact keywords, over whole thoughts AND their chunks.
+    //    If the embedding fails, query_embedding is null and the database function
+    //    still runs its keyword half, so search never goes fully dark.
     const queryEmbedding = await embed(query);
-    if (queryEmbedding) {
-      const { data, error } = await supabase.rpc("search_thoughts", {
-        query_embedding: queryEmbedding,
-        match_threshold: 0.3,
-        match_count: 10,
+    const { data, error } = await supabase.rpc("search_thoughts", {
+      query_text: query,
+      p_user_id: OWNER_USER_ID,
+      query_embedding: queryEmbedding,
+      match_threshold: 0.3,
+      match_count: 10,
+    });
+    if (!error) {
+      // deno-lint-ignore no-explicit-any
+      const found = (data ?? []) as any[];
+      const links = await linkedThoughts(found.map((r) => r.id));
+      const rows = found.map((r) => ({
+        id: r.id,
+        created_at: r.created_at,
+        similarity: Math.round(r.similarity * 100) / 100,
+        // When the answer came from inside a long capture, show that passage.
+        ...(r.matched_chunk
+          ? {
+            matched_chunk: r.matched_chunk,
+            note: "(from partway through a longer capture)",
+          }
+          : {}),
+        content: preview(String(r.content ?? "")),
+        linked: links[r.id] ?? [],
+      }));
+      return toolResult({
+        search: queryEmbedding ? "hybrid (meaning + keywords)" : "keywords only (embedding was unavailable)",
+        results: rows,
       });
-      if (!error) {
-        // deno-lint-ignore no-explicit-any
-        const found = (data ?? []) as any[];
-        const links = await linkedThoughts(found.map((r) => r.id));
-        const rows = found.map((r) => ({
-          ...r,
-          similarity: Math.round(r.similarity * 100) / 100,
-          linked: links[r.id] ?? [],
-        }));
-        return toolResult({ search: "semantic", results: rows });
-      }
-      console.error("search_thoughts RPC failed, falling back to keyword search:", error.message);
     }
+    console.error("search_thoughts RPC failed, falling back to plain keyword search:", error.message);
 
     // 2) Fallback: plain keyword search, so search still works if embeddings are down.
-    const { data, error } = await supabase
+    const { data: kwData, error: kwError } = await supabase
       .from("thoughts")
       .select("id, content, created_at")
+      .eq("user_id", OWNER_USER_ID)
       .ilike("content", `%${query}%`)
       .order("created_at", { ascending: false })
       .limit(10);
 
-    if (error) return toolResult(`Database error: ${error.message}`, true);
-    return toolResult({ search: "keyword (semantic search was unavailable)", results: data });
+    if (kwError) return toolResult(`Database error: ${kwError.message}`, true);
+    return toolResult({
+      search: "keyword (hybrid search was unavailable)",
+      results: (kwData ?? []).map((r) => ({ ...r, content: preview(r.content) })),
+    });
   }
 
   if (name === "list_recent") {
@@ -199,11 +236,12 @@ async function callTool(name: string, args: Record<string, unknown>) {
     const { data, error } = await supabase
       .from("thoughts")
       .select("id, content, created_at")
+      .eq("user_id", OWNER_USER_ID)
       .order("created_at", { ascending: false })
       .limit(limit);
 
     if (error) return toolResult(`Database error: ${error.message}`, true);
-    return toolResult(data);
+    return toolResult((data ?? []).map((r) => ({ ...r, content: preview(r.content) })));
   }
 
   if (name === "add_thought") {
@@ -212,7 +250,7 @@ async function callTool(name: string, args: Record<string, unknown>) {
 
     const { data, error } = await supabase
       .from("thoughts")
-      .upsert({ content }, { onConflict: "dedup_key,user_id" })
+      .upsert({ content, user_id: OWNER_USER_ID }, { onConflict: "dedup_key,user_id" })
       .select("id, content, created_at")
       .single();
 

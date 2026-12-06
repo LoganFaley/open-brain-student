@@ -130,6 +130,7 @@
   .thought { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; }
   .t-body { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; font-size: 0.95rem; }
   .t-meta { color: var(--muted); font-size: 0.78rem; margin-top: 8px; }
+  .t-chunk { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9rem; border-left: 3px solid var(--muted); padding: 2px 0 2px 10px; margin-bottom: 2px; }
   .thought .link { font-size: 0.85rem; margin-top: 6px; }
   .empty { text-align: center; padding: 24px 0; }
 
@@ -495,6 +496,18 @@ function renderThoughts(container, rows, emptyText) {
     const card = document.createElement('article');
     card.className = 'thought';
 
+    // Hybrid search: when the match came from inside a long capture, show that passage first.
+    if (row.matched_chunk) {
+      const chunk = document.createElement('div');
+      chunk.className = 't-chunk';
+      chunk.textContent = '“' + row.matched_chunk.trim() + '”';   // plain text, never run as code
+      card.appendChild(chunk);
+      const note = document.createElement('div');
+      note.className = 't-meta';
+      note.textContent = '(from partway through a longer capture)';
+      card.appendChild(note);
+    }
+
     const body = document.createElement('div');
     body.className = 't-body';
     body.textContent = short;            // textContent = shown as plain text, never run as code
@@ -548,18 +561,19 @@ async function runSearch() {
   const out = $('searchResults');
   if (!term) { $('searchInfo').textContent = 'Type a word or phrase to search for.'; out.innerHTML = ''; return; }
   $('searchInfo').textContent = 'Searching…';
-  // Escape % and _ so they are searched for literally
-  const safe = term.replace(/[\\%_]/g, (c) => '\\' + c);
-  const { data, error } = await sb
-    .from('thoughts')
-    .select('id, content, created_at')
-    .ilike('content', '%' + safe + '%')
-    .order('created_at', { ascending: false })
-    .limit(50);
-  if (error) { $('searchInfo').textContent = 'Search failed: ' + error.message; return; }
-  const n = data.length;
-  $('searchInfo').textContent = n === 0 ? '' : (n === 50 ? 'Showing the 50 newest matches.' : n + (n === 1 ? ' match' : ' matches'));
-  renderThoughts(out, data, 'No thoughts contain "' + term + '".');
+  // Hybrid search (meaning + keywords + chunks of long captures) runs on the
+  // server in the search-brain function. invoke() sends your login token along,
+  // and the function only ever searches your own thoughts.
+  const { data, error } = await sb.functions.invoke('search-brain', { body: { query: term, limit: 20 } });
+  if (error || !data || !data.ok) {
+    $('searchInfo').textContent = 'Search failed: ' + ((data && data.error) || (error && error.message) || 'unknown error');
+    return;
+  }
+  const rows = data.results || [];
+  const n = rows.length;
+  $('searchInfo').textContent = n === 0 ? '' :
+    (n + (n === 1 ? ' result' : ' results') + (data.mode === 'keyword' ? ' (keyword search only right now)' : ', best match first'));
+  renderThoughts(out, rows, 'Nothing in your brain matches "' + term + '".');
 }
 
 /* =========================================================

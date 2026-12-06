@@ -4,7 +4,10 @@
 // category, and a one-sentence summary, then writes them onto that row.
 // It also asks generate-embedding for the thought's embedding (its meaning
 // as 1,536 numbers) and saves that on the row too, then links the thought
-// to its closest neighbors in meaning (the thought graph).
+// to its closest neighbors in meaning (the thought graph). Long thoughts
+// (over 2,000 characters) are also cut into chunks, each with its own embedding.
+
+import { saveThoughtChunksSafe } from "../_shared/thought-chunks.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -237,6 +240,14 @@ Deno.serve(async (req) => {
     const work = Promise.all([
       needsEnrichment ? enrich(record) : Promise.resolve(),
       embedThought(record),
+      // Chunk it, if it's long enough to be worth it. Never throws, and does
+      // nothing at all for thoughts under 2,000 characters.
+      saveThoughtChunksSafe(
+        record.id as string,
+        String(record.content ?? ""),
+        "enrich-thought",
+        "summary",
+      ),
     ]);
     // deno-lint-ignore no-explicit-any
     const runtime = (globalThis as any).EdgeRuntime;
