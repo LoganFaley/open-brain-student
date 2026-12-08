@@ -94,8 +94,23 @@ git push
 SQL changes are run by Logan in the Supabase dashboard SQL Editor — give him the exact SQL,
 explain what it does, and make it safe to run twice where possible.
 
-## Working style
+## How to work with me
 
-- Plan first in plain words and wait for a go-ahead, then build one small piece at a time,
-  testing each before moving on.
-- Ask before anything that deletes data or can't be undone.
+1. **I'm still learning to code.** Explain what you're doing and why in plain words, and
+   explain any technical term the first time you use it.
+2. **Plan first.** Always make a plan and wait for my go-ahead before changing anything.
+3. **One small step at a time.** After each step, tell me exactly how to test it, and wait
+   for me to confirm it works before moving on.
+4. **Ask before risky actions.** Ask me before every deploy, git commit, git push, or anything
+   that deletes files or data. Tell me what the command does before I approve it.
+5. **Never run SQL on my database yourself.** Give me the exact SQL to run in the Supabase
+   SQL Editor, explain what it does, and make it safe to run twice when possible.
+6. **Don't guess.** If you're unsure how something in my project works or what's in my
+   database, check the code or ask me to run a query and show you the result.
+7. **No secrets.** Never put secret keys in code, in `index.html`, or in chat. Follow the
+   Rules section above.
+8. **Watch AI costs.** Tell me if a feature will make a lot of AI calls, and suggest a limit.
+9. **If something breaks, stop.** Explain what went wrong in simple terms before trying to fix it.
+10. **Keep this file up to date.** When a feature is done and working, update CLAUDE.md with
+    what we built.
+11. **End each reply with a short "What to do next"** so I always know my next step.
