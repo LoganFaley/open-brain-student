@@ -1,4 +1,5 @@
-> **DRAFT, still being worked out.** Only build order step 1 ("Ask my brain") is decided.
+> **DRAFT, still being worked out.** Only build order step 1 ("Ask my brain") is decided,
+> and it is **built** (Dec 2026: the Ask button in the app's Search tab, `ask-brain` function).
 > Everything else is an idea to discuss with Logan, not a decision. Don't build any of it
 > without talking it through first.
 

@@ -6,7 +6,8 @@ Built by hand through an 8-level course; Logan is still learning, so **explain c
 in plain language** and avoid unexplained jargon.
 
 **Long-term plan (DRAFT):** Jarvis, specialist bots and build order are in
-[docs/JARVIS-PLAN.md](docs/JARVIS-PLAN.md). Only step 1 ("Ask my brain") is decided.
+[docs/JARVIS-PLAN.md](docs/JARVIS-PLAN.md). Step 1 ("Ask my brain") is built (Dec 2026);
+everything after it is still undecided.
 
 ## Stack
 
@@ -14,9 +15,13 @@ in plain language** and avoid unexplained jargon.
   Edge Functions (Deno/TypeScript), Auth, row-level security (RLS).
 - **Vercel** hosts the web app (PWA, installed on Logan's phone). It deploys automatically
   on `git push` to `master`.
-- **OpenRouter** for AI: embeddings (`openai/text-embedding-3-small`, 1536 dims) and the LLM
-  gateway. Keep the project provider-agnostic: AI calls go through `generate-embedding`
-  and `call-llm`, never straight from other code.
+- **AI, two providers:**
+  - **OpenRouter** for embeddings only (`openai/text-embedding-3-small`, 1536 dims), via
+    `generate-embedding`.
+  - **Anthropic** directly for text answers (tags, summaries, digest, Ask), via `call-llm`.
+    Chosen by the `LLM_PROVIDER` / `LLM_MODEL` secrets; current model `claude-haiku-5-5`.
+  Keep the project provider-agnostic: AI calls go through `generate-embedding` and
+  `call-llm`, never straight from other code.
 - **Windows** machine, PowerShell in VS Code. Files use CRLF line endings — keep them.
 
 ## Layout
@@ -27,7 +32,9 @@ in plain language** and avoid unexplained jargon.
 - `sw.js` — network-first service worker (new deploys show up after reopening the app).
 - `supabase/functions/` — Edge Functions:
   - `generate-embedding` — text → 1536-number embedding. Only accepts the service role key.
-  - `call-llm` — LLM gateway used by other functions.
+  - `call-llm` — LLM gateway used by other functions. **Only accepts the service role key**
+    (locked Dec 2026; before that the public anon key could spend AI credit). Pass `userId`
+    and `source` so each call is logged in `llm_usage`.
   - `enrich-thought` — called by a Database Webhook on every insert into `thoughts`:
     tags/category/summary, embedding, auto-links (`thought_links`), and chunks (long thoughts).
   - `open-brain-mcp` — MCP server for Claude Desktop (search_thoughts, list_recent,
@@ -35,6 +42,12 @@ in plain language** and avoid unexplained jargon.
     Uses the service role key and scopes everything to `OWNER_USER_ID`.
   - `search-brain` — the app's Search tab. Verifies the caller from their login token,
     then runs `search_thoughts` for that user only.
+  - `ask-brain` — the app's **Ask** button ("Ask my brain"). Verifies the caller from their
+    login token, checks the daily limit (30 asks per 24 h, counted from `llm_usage` rows with
+    `source = 'ask-brain'`), runs `search_thoughts` (top 8), sends numbered excerpts (max
+    1,500 chars each) to `call-llm`, and returns `{ answer, sources, asks_left }`. No AI call
+    when nothing matches or the limit is reached. Looks up YouTube channel names live (free
+    oEmbed) because older videos don't store them. Cost ≈ $0.001 per ask.
   - `capture-youtube`, `capture-url` — capture long content; save `metadata.video_id` / `metadata.url`.
   - `telegram-bot` — capture from Telegram; stamps `OWNER_USER_ID` on saved thoughts.
   - `weekly-digest` — scheduled weekly summary saved as a thought.
@@ -56,11 +69,17 @@ in plain language** and avoid unexplained jargon.
   max_per_document)` — hybrid search (vector + full-text, fused with RRF k=60, chunks
   included, max 2 results per source document). Execute revoked from anon/authenticated.
 - RPC `find_links_for_thought(...)` — nearest neighbors for auto-linking.
+- `llm_usage` — cost log: one row per `call-llm` call (`user_id, kind, model, source,
+  prompt_tokens, completion_tokens, cost_usd, created_at`). RLS: users can read only their own.
+  `ask-brain`'s daily limit depends on it.
 
 ## Secrets (names only — never write values into code or this file)
 
 Edge Function secrets in Supabase: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (automatic),
-`OPENROUTER_API_KEY`, `OWNER_USER_ID`, `MCP_ACCESS_KEY`, plus the Telegram bot's token.
+`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `OWNER_USER_ID`,
+`MCP_ACCESS_KEY`, `SUPADATA_API_KEY` (YouTube transcripts), and the Telegram ones
+(`TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`).
+Optional, for emailing the digest: `RESEND_API_KEY`, `DIGEST_EMAIL_TO`, `DIGEST_EMAIL_FROM`.
 
 ## Rules (learned the hard way — follow them)
 
@@ -96,6 +115,20 @@ git push
 
 SQL changes are run by Logan in the Supabase dashboard SQL Editor — give him the exact SQL,
 explain what it does, and make it safe to run twice where possible.
+
+## Known to-dos (spotted, not done yet)
+
+- **Lock `weekly-digest`.** It doesn't check who calls it, so anyone with the anon key could
+  trigger a digest (an AI call). Accept only the service role key / the scheduler.
+- **YouTube channel name isn't saved** on capture (`capture-youtube` and the app's YouTube tab
+  both get `author_name` from oEmbed but drop it). `ask-brain` looks it up live instead. If
+  saving it later, put it in `metadata.author` only, not in `content`: `dedup_key` is
+  `md5(content)`, so changing the content format would make re-saved videos duplicate.
+- **Transcript timestamp clutter** like "12:3612 minutes, 36 seconds" is mixed into saved
+  YouTube transcripts. Makes notes harder to read and slightly worse for search.
+- **Ask reads only slices of long videos** (max 2 passages × 1,500 chars per video), so answers
+  about long videos can be partial. Could raise it, at a bit more cost per ask.
+- **Ask from Telegram** (Jarvis plan step 1, "later also in Telegram").
 
 ## How to work with me
 

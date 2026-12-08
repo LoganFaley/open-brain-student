@@ -64,6 +64,26 @@ async function embed(text: string): Promise<number[] | null> {
   }
 }
 
+// Asks YouTube who made a video (the channel name). Free, no key needed: the
+// same public oEmbed lookup the app uses for titles. Gives up after 3 seconds
+// and returns null on any problem, so a slow YouTube never breaks an answer.
+// Older saved videos don't have the channel name stored, so we look it up here.
+async function fetchYouTubeAuthor(videoId: string): Promise<string | null> {
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const res = await fetch(
+      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl)}`,
+      { signal: AbortSignal.timeout(3000) },
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const name = typeof data?.author_name === "string" ? data.author_name.trim() : "";
+    return name ? name.slice(0, 100) : null;
+  } catch {
+    return null;
+  }
+}
+
 function clip(text: string, max: number): string {
   const t = text.replace(/\s+/g, " ").trim();
   return t.length > max ? t.slice(0, max).trimEnd() + "…" : t;
@@ -145,15 +165,32 @@ Deno.serve(async (req) => {
     const metaById = new Map<string, Record<string, unknown>>();
     for (const m of metaRows ?? []) metaById.set(m.id, (m.metadata ?? {}) as Record<string, unknown>);
 
+    // Channel names for YouTube sources that don't have one saved yet,
+    // looked up all at the same time so it only adds a moment.
+    const videosNeedingAuthor = [...new Set(
+      [...metaById.values()]
+        .filter((m) => typeof m.video_id === "string" && typeof m.author !== "string")
+        .map((m) => m.video_id as string),
+    )];
+    const authorByVideo = new Map<string, string | null>();
+    await Promise.all(videosNeedingAuthor.map(async (v) => {
+      authorByVideo.set(v, await fetchYouTubeAuthor(v));
+    }));
+
     // 4) The numbered reading pack, plus the matching source list for the app.
     const sources = rows.map((r, i) => {
       const meta = metaById.get(r.id) ?? {};
+      const videoId = typeof meta.video_id === "string" ? meta.video_id : null;
+      const author = typeof meta.author === "string"
+        ? meta.author
+        : (videoId ? authorByVideo.get(videoId) ?? null : null);
       return {
         n: i + 1,
         id: r.id,
         created_at: r.created_at,
         title: typeof meta.title === "string" ? meta.title : null,
-        video_id: typeof meta.video_id === "string" ? meta.video_id : null,
+        author,
+        video_id: videoId,
         url: typeof meta.url === "string" ? meta.url : null,
         preview: clip(r.content ?? "", PREVIEW_CHARS),
         matched_chunk: r.matched_chunk ? clip(r.matched_chunk, PREVIEW_CHARS * 2) : null,
@@ -164,7 +201,8 @@ Deno.serve(async (req) => {
       const s = sources[i];
       const date = new Date(r.created_at).toISOString().slice(0, 10);
       const kind = s.video_id ? "YouTube video" : s.url ? "web page" : "note";
-      const label = s.title ? `${kind}: "${s.title}"` : kind;
+      const byWho = s.author ? ` by ${s.author}` : "";
+      const label = s.title ? `${kind}${byWho}: "${s.title}"` : `${kind}${byWho}`;
       // Long captures: the passage that matched. Otherwise: the start of the note.
       const text = clip(r.matched_chunk ?? r.content ?? "", EXCERPT_CHARS);
       return `[${i + 1}] (${label}, saved ${date})\n${text}`;
