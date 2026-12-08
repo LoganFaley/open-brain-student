@@ -132,6 +132,12 @@
   .t-meta { color: var(--muted); font-size: 0.78rem; margin-top: 8px; }
   .t-chunk { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9rem; border-left: 3px solid var(--muted); padding: 2px 0 2px 10px; margin-bottom: 2px; }
   .thought .link { font-size: 0.85rem; margin-top: 6px; }
+
+  /* Ask my brain: the answer box and its numbered sources */
+  .answer { border-left: 4px solid var(--accent); }
+  .answer .a-label { color: var(--accent-hover); font-size: 0.78rem; font-weight: 600; margin-bottom: 6px; }
+  .src-num { color: var(--accent-hover); font-weight: 600; font-size: 0.85rem; margin-bottom: 6px; }
+  .src-link { display: inline-block; font-size: 0.85rem; margin-top: 6px; color: var(--accent-hover); }
   .empty { text-align: center; padding: 24px 0; }
 
   .toast {
@@ -312,11 +318,13 @@
     <section class="panel hidden" id="panel-search">
       <div class="card">
         <div class="row tight">
-          <input id="searchInput" type="search" placeholder="Search everything you've saved" autocomplete="off">
+          <input id="searchInput" type="search" placeholder="Search, or ask a question" autocomplete="off">
           <button class="btn" id="searchBtn" type="button">Search</button>
+          <button class="btn" id="askBtn" type="button" title="Get an AI answer from your notes (uses AI credit)">Ask</button>
           <button class="btn ghost" id="searchClear" type="button">Clear</button>
         </div>
       </div>
+      <div id="askAnswer"></div>
       <div class="muted small" id="searchInfo" style="margin:0 2px 10px"></div>
       <div id="searchResults"></div>
     </section>
@@ -560,6 +568,7 @@ async function runSearch() {
   const term = $('searchInput').value.trim();
   const out = $('searchResults');
   if (!term) { $('searchInfo').textContent = 'Type a word or phrase to search for.'; out.innerHTML = ''; return; }
+  $('askAnswer').innerHTML = '';   // a normal search clears any old Ask answer
   $('searchInfo').textContent = 'Searching…';
   // Hybrid search (meaning + keywords + chunks of long captures) runs on the
   // server in the search-brain function. invoke() sends your login token along,
@@ -574,6 +583,138 @@ async function runSearch() {
   $('searchInfo').textContent = n === 0 ? '' :
     (n + (n === 1 ? ' result' : ' results') + (data.mode === 'keyword' ? ' (keyword search only right now)' : ', best match first'));
   renderThoughts(out, rows, 'Nothing in your brain matches "' + term + '".');
+}
+
+/* =========================================================
+   Ask my brain
+   Sends your question to the ask-brain function. It searches your notes and
+   has the AI write a short answer that cites them like [1]. Each ask uses AI
+   credit (limit: 30 per 24 hours), so it only runs when you tap Ask.
+   ========================================================= */
+
+// Builds a link for a source, but only to YouTube or a normal http(s) web page,
+// so a strange saved link can never run anything.
+function sourceLink(s) {
+  if (s.video_id && /^[A-Za-z0-9_-]{6,20}$/.test(s.video_id)) {
+    return { href: 'https://www.youtube.com/watch?v=' + s.video_id, text: 'Watch video' };
+  }
+  if (s.url) {
+    try {
+      const u = new URL(s.url);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return { href: u.href, text: 'Open page' };
+    } catch (e) { /* not a valid web address: no link */ }
+  }
+  return null;
+}
+
+function renderAnswer(box, answer, asksLeft) {
+  box.innerHTML = '';
+  const card = document.createElement('article');
+  card.className = 'thought answer';
+
+  const label = document.createElement('div');
+  label.className = 'a-label';
+  label.textContent = 'Answer from your brain';
+  card.appendChild(label);
+
+  const body = document.createElement('div');
+  body.className = 't-body';
+  body.textContent = answer;            // plain text, never run as code
+  card.appendChild(body);
+
+  if (typeof asksLeft === 'number') {
+    const meta = document.createElement('div');
+    meta.className = 't-meta';
+    meta.textContent = asksLeft + (asksLeft === 1 ? ' ask' : ' asks') + ' left today';
+    card.appendChild(meta);
+  }
+  box.appendChild(card);
+}
+
+function renderSources(container, sources) {
+  container.innerHTML = '';
+  for (const s of sources) {
+    const card = document.createElement('article');
+    card.className = 'thought';
+
+    const num = document.createElement('div');
+    num.className = 'src-num';
+    num.textContent = '[' + s.n + '] ' + (s.title || (s.video_id ? 'YouTube video' : s.url ? 'Web page' : 'Note'));
+    card.appendChild(num);
+
+    if (s.matched_chunk) {
+      const chunk = document.createElement('div');
+      chunk.className = 't-chunk';
+      chunk.textContent = '“' + s.matched_chunk + '”';
+      card.appendChild(chunk);
+      const note = document.createElement('div');
+      note.className = 't-meta';
+      note.textContent = '(from partway through a longer capture)';
+      card.appendChild(note);
+    } else {
+      const body = document.createElement('div');
+      body.className = 't-body';
+      body.textContent = s.preview || '';
+      card.appendChild(body);
+    }
+
+    const link = sourceLink(s);
+    if (link) {
+      const a = document.createElement('a');
+      a.className = 'src-link';
+      a.href = link.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = link.text;
+      card.appendChild(a);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 't-meta';
+    meta.textContent = 'Saved ' + new Date(s.created_at).toLocaleString();
+    card.appendChild(meta);
+
+    container.appendChild(card);
+  }
+}
+
+async function runAsk() {
+  const question = $('searchInput').value.trim();
+  const btn = $('askBtn');
+  const box = $('askAnswer');
+  const out = $('searchResults');
+  if (!question) { $('searchInfo').textContent = 'Type a question to ask your brain.'; return; }
+  if (btn.disabled) return;             // already asking: don't pay twice
+
+  btn.disabled = true;
+  btn.textContent = 'Thinking…';
+  box.innerHTML = '';
+  out.innerHTML = '';
+  $('searchInfo').textContent = 'Reading your notes…';
+  try {
+    const { data, error } = await sb.functions.invoke('ask-brain', { body: { question: question } });
+    if (error) {
+      // Show the function's own message (e.g. the daily limit) instead of a generic one.
+      let msg = error.message;
+      try {
+        const body = await error.context.json();
+        if (body && body.error) msg = body.error;
+      } catch (e) { /* keep the generic message */ }
+      throw new Error(msg);
+    }
+    if (!data || !data.ok) throw new Error((data && data.error) || 'Ask failed');
+
+    const sources = data.sources || [];
+    renderAnswer(box, data.answer, data.asks_left);
+    renderSources(out, sources);
+    $('searchInfo').textContent = sources.length ? 'Sources (the numbers match the answer):' : '';
+  } catch (err) {
+    console.error(err);
+    $('searchInfo').textContent = 'Ask failed: ' + (err.message || err);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Ask';
+  }
 }
 
 /* =========================================================
@@ -1010,8 +1151,10 @@ function wireUp() {
   // Search
   $('searchBtn').addEventListener('click', runSearch);
   $('searchInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
+  $('askBtn').addEventListener('click', runAsk);
   $('searchClear').addEventListener('click', () => {
     $('searchInput').value = '';
+    $('askAnswer').innerHTML = '';
     $('searchInfo').textContent = '';
     $('searchResults').innerHTML = '';
     $('searchInput').focus();

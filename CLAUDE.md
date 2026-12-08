@@ -5,6 +5,9 @@ web articles, PDFs), enriches them with AI, and searches them by meaning and key
 Built by hand through an 8-level course; Logan is still learning, so **explain changes
 in plain language** and avoid unexplained jargon.
 
+**Long-term plan (DRAFT):** Jarvis, specialist bots and build order are in
+[docs/JARVIS-PLAN.md](docs/JARVIS-PLAN.md). Only step 1 ("Ask my brain") is decided.
+
 ## Stack
 
 - **Supabase** project "AI Brain" — ref `dnuyaymlxgydcbfohzrg`. Postgres + pgvector,

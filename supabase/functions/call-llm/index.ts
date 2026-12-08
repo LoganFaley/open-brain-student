@@ -124,6 +124,14 @@ async function logUsage(userId: string, source: string | undefined, model: strin
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
 
+  // Only our own server functions may spend AI credit. They prove it by sending
+  // the service role key, which never leaves Supabase. The public anon key from
+  // the web app is turned away here, so a stranger can't run AI calls on your bill.
+  const auth = req.headers.get("Authorization") ?? "";
+  if (!SERVICE_KEY || auth !== `Bearer ${SERVICE_KEY}`) {
+    return json({ error: "Not allowed" }, 401);
+  }
+
   try {
     const { prompt, systemPrompt, model: modelOverride, maxTokens, userId, source } = await req.json();
 
