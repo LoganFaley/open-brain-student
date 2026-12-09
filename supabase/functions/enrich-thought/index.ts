@@ -223,6 +223,20 @@ async function linkThought(record: Record<string, unknown>, embedding: number[])
 }
 
 Deno.serve(async (req) => {
+  // Only the database webhook (enrich-on-insert) may call this. It proves it by
+  // sending the service role key in its Authorization header (the newer
+  // sb_secret_ style, set in the webhook's settings in Dec 2026). Without this
+  // check, anyone with the public anon key could send fake "new thoughts" and
+  // make each one cost AI credit and embeddings.
+  const auth = req.headers.get("Authorization") ?? "";
+  if (!SERVICE_KEY || auth !== `Bearer ${SERVICE_KEY}`) {
+    console.error("enrich-thought: refused a request without the service role key");
+    return new Response(JSON.stringify({ ok: false, error: "Not allowed" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   // A webhook function always answers 200, whatever happens inside.
   try {
     const payload = await req.json();

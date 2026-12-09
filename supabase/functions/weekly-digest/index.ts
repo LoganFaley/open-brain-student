@@ -89,6 +89,15 @@ async function maybeEmail(subject: string, body: string): Promise<void> {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Use POST" }, 405);
 
+  // Only the scheduler (the weekly-brain-digest cron job) may run this. It
+  // proves it by sending the service role key, which it reads from Supabase's
+  // Vault (secret name: service_role_key, newer sb_secret_ style since Dec 2026).
+  // Without this check, anyone with the public anon key could trigger AI calls.
+  const auth = req.headers.get("Authorization") ?? "";
+  if (!SERVICE_KEY || auth !== `Bearer ${SERVICE_KEY}`) {
+    return json({ ok: false, error: "Not allowed" }, 401);
+  }
+
   try {
     const now = new Date();
     const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);

@@ -6,8 +6,9 @@ Built by hand through an 8-level course; Logan is still learning, so **explain c
 in plain language** and avoid unexplained jargon.
 
 **Long-term plan (DRAFT):** Jarvis, specialist bots and build order are in
-[docs/JARVIS-PLAN.md](docs/JARVIS-PLAN.md). Step 1 ("Ask my brain") is built (Dec 2026);
-everything after it is still undecided.
+[docs/JARVIS-PLAN.md](docs/JARVIS-PLAN.md). "Ask my brain" is built (Dec 2026). Next up:
+Layer A, a Jarvis chat screen that uses the brain **and the web**. Read the plan's
+"Decisions" before building anything for it.
 
 ## Stack
 
@@ -36,7 +37,9 @@ everything after it is still undecided.
     (locked Dec 2026; before that the public anon key could spend AI credit). Pass `userId`
     and `source` so each call is logged in `llm_usage`.
   - `enrich-thought` — called by a Database Webhook on every insert into `thoughts`:
-    tags/category/summary, embedding, auto-links (`thought_links`), and chunks (long thoughts).
+    tags/category/summary (only for content ≥ 20 chars with no category), embedding,
+    auto-links (`thought_links`), and chunks (long thoughts). **Only accepts the service role
+    key** (locked Dec 2026), which the webhook sends — see "Scheduled jobs, webhook & keys".
   - `open-brain-mcp` — MCP server for Claude Desktop (search_thoughts, list_recent,
     add_thought). Deployed with `--no-verify-jwt`; protected by the `MCP_ACCESS_KEY` secret.
     Uses the service role key and scopes everything to `OWNER_USER_ID`.
@@ -50,7 +53,8 @@ everything after it is still undecided.
     oEmbed) because older videos don't store them. Cost ≈ $0.001 per ask.
   - `capture-youtube`, `capture-url` — capture long content; save `metadata.video_id` / `metadata.url`.
   - `telegram-bot` — capture from Telegram; stamps `OWNER_USER_ID` on saved thoughts.
-  - `weekly-digest` — scheduled weekly summary saved as a thought.
+  - `weekly-digest` — scheduled weekly summary saved as a thought (skips the AI with fewer
+    than 5 thoughts that week). **Only accepts the service role key** (locked Dec 2026).
   - `backfill-embeddings`, `backfill-links`, `backfill-chunks` — one-time catch-up jobs,
     run in a PowerShell loop; only callable with the service role key.
   - `_shared/chunking.ts`, `_shared/thought-chunks.ts` — splitting long text into ~1,200-char
@@ -72,6 +76,26 @@ everything after it is still undecided.
 - `llm_usage` — cost log: one row per `call-llm` call (`user_id, kind, model, source,
   prompt_tokens, completion_tokens, cost_usd, created_at`). RLS: users can read only their own.
   `ask-brain`'s daily limit depends on it.
+
+## Scheduled jobs, webhook & keys
+
+- **Two kinds of service role key exist:** older `ey...` and newer `sb_secret_...`. Edge Functions
+  get the **newer** one as `SUPABASE_SERVICE_ROLE_KEY` and compare it exactly, so **every caller
+  must send the newer key** or the locks refuse it. (Found the hard way, Dec 2026.)
+- **Database Webhook `enrich-on-insert`** (Integrations → Database Webhooks): INSERT on `thoughts`
+  → `enrich-thought`, header `Authorization: Bearer <newer service role key>`.
+- **Vault secret `service_role_key`** (Integrations → Vault): the newer key, no "Bearer". Used by
+  cron jobs so the key is never written into SQL.
+- **Cron jobs** (`cron.job`):
+  - `weekly-brain-digest` — `0 15 * * 0` (Sundays 15:00 UTC) → `weekly-digest`, key from Vault.
+  - `keep-brain-awake` — `0 9 * * 0,3` → reads `rest/v1/thoughts?limit=...` with the public key so
+    the free plan doesn't pause the project. Returns nothing (RLS), costs nothing. Leave it.
+- **Checking a key without seeing it:** compare styles with SQL, e.g.
+  `case when decrypted_secret like 'sb_secret_%' then 'newer' ... end`. Webhook replies are
+  readable for a few hours in `net._http_response` (the dashboard's function logs were empty).
+- **New sign-ups are switched off** in Supabase Auth; the app's "Create one" link is hidden.
+- **Spending caps (Dec 2026):** Anthropic auto-reload off + $20/month limit; OpenRouter key limit $1;
+  Supadata free plan; Supabase and Vercel free plans. Worst case ≈ $21/month.
 
 ## Secrets (names only — never write values into code or this file)
 
@@ -118,8 +142,8 @@ explain what it does, and make it safe to run twice where possible.
 
 ## Known to-dos (spotted, not done yet)
 
-- **Lock `weekly-digest`.** It doesn't check who calls it, so anyone with the anon key could
-  trigger a digest (an AI call). Accept only the service role key / the scheduler.
+- **Supadata secret not confirmed:** `SUPADATA_API_KEY` is listed above from the code; Logan
+  has a free Supadata plan but hasn't confirmed the secret is set. Check before relying on it.
 - **YouTube channel name isn't saved** on capture (`capture-youtube` and the app's YouTube tab
   both get `author_name` from oEmbed but drop it). `ask-brain` looks it up live instead. If
   saving it later, put it in `metadata.author` only, not in `content`: `dedup_key` is

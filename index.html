@@ -179,7 +179,9 @@
       </label>
       <button type="submit" class="btn" id="authSubmit">Sign in</button>
     </form>
-    <p class="muted small" style="margin-bottom:0">
+    <!-- Hidden on purpose: new sign-ups are switched off in Supabase (only Logan uses this app).
+         To allow sign-ups again, turn them on in Supabase and remove "hidden" below. -->
+    <p class="muted small hidden" style="margin-bottom:0">
       <span id="authToggleText">No account yet?</span>
       <button class="link" id="authToggle" type="button">Create one</button>
     </p>
